@@ -1,8 +1,8 @@
 Package: com.ysoojin.walletcardpriority
 Name: WalletCardPriority
-Version: 0.1.5~beta1
+Version: 1.0.0
 Architecture: iphoneos-arm64e
-Description: Experimental first-pass selection for Wallet on iOS 17 RootHide.
+Description: Choose a preferred non-payment Wallet pass on iOS 17 RootHide.
 Maintainer: ysoojin
 Author: ysoojin
 Section: Tweaks

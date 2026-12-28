@@ -12,6 +12,6 @@
 <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>측면 버튼 감지</string><key>key</key><string>ButtonStatus</string><key>get</key><string>readPreferenceValue:</string></dict>
 <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>팝업 동작</string><key>key</key><string>PopupStatus</string><key>get</key><string>readPreferenceValue:</string></dict>
 <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>상태 새로고침</string><key>action</key><string>refreshStatus</string></dict>
-<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>0.1.5 베타</string><key>footerText</key><string>문제가 발생하면 사용을 끄거나 Sileo에서 제거하세요. Apple Pay 기본 결제 카드는 변경하지 않습니다.</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>1.0.0</string><key>footerText</key><string>문제가 발생하면 사용을 끄거나 Sileo에서 제거하세요. Apple Pay 기본 결제 카드는 변경하지 않습니다.</string></dict>
 <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>리스프링</string><key>action</key><string>respring</string></dict>
 </array></dict></plist>
