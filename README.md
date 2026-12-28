@@ -1,3 +1,49 @@
 # WalletCardPriority
 
-Experimental iOS 17.0 RootHide tweak project. The first implementation is being prepared; no device compatibility is verified yet.
+iOS 17.0 / Dopamine RootHide용 **실험용** Wallet 트윅입니다. Aemulo 등으로 이미 등록한 일반 패스를 측면 버튼 두 번 클릭 시 우선 표시하는 것을 목표로 합니다. 기존 지갑 앱과 Apple Pay 기본 결제 설정은 그대로 둡니다.
+
+## 상태
+
+- iOS 17 런타임 헤더를 기반으로 작성했습니다. 실제 iPhone에서 아직 실행 검증하지 않았습니다.
+- `PassbookUIService`에만 로드되고, 사용자 버튼에 의한 기본 카드 표시 경로만 대상으로 합니다.
+- 설정이 꺼져 있거나 일치하는 유효한 일반 패스가 정확히 하나가 아니면 기본 동작으로 돌아갑니다.
+- 회사에서 사용을 허용한 본인 패스만 선택하세요. NFC 복제, 인증 우회, 결제 승인 변경은 구현하지 않습니다. Aemulo 자체의 사용 가능 여부는 별개입니다.
+
+## 설정
+
+1. RootHide용 DEB를 Sileo로 설치합니다. PreferenceLoader가 필요합니다.
+2. 설정 → WalletCardPriority에서 지갑에 표시된 패스 이름을 정확히 입력합니다. 필요 시 조직명도 입력하세요.
+3. 사용을 켭니다. 잠금 화면에서 측면 버튼을 두 번 클릭해 확인합니다.
+4. 다른 결제 카드도 정상적으로 선택되는지 확인합니다. 문제가 있다면 사용을 끄거나 Sileo에서 트윅을 제거하세요.
+
+패스 이름은 PassKit의 localizedName 또는 localizedDescription, 조직명은 organizationName과 일치해야 합니다. 동명이면 기본 화면을 유지합니다. 테스트 로그에는 패스 이름, 고유 ID, 카드 정보가 기록되지 않습니다.
+
+## 빌드
+
+RootHide의 Theos를 설치하고 iOS SDK 및 ldid가 설치된 환경에서:
+
+```sh
+export THEOS="$HOME/theos"
+make clean
+make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+```
+
+산출물: `packages/*.deb`. 일반 rootless와 RootHide는 서로 다른 패키지이며 이 프로젝트는 RootHide를 기본 대상으로 설정했습니다.
+
+GitHub Actions의 Build 메뉴에서도 수동 빌드를 실행할 수 있습니다. 빌드 산출물은 실행 결과의 Artifacts에 저장됩니다.
+
+## 기기 검증 사항
+
+- 사용 OFF 및 패스 이름 미설정: 원래 Wallet 동작.
+- 정확히 일치하는 유효한 일반 패스: 해당 패스 우선 표시 여부.
+- 다른 카드 선택 및 일반 Apple Pay 사용: 정상 작동 여부.
+- 잠금 상태와 잠금 해제 상태 각각 확인.
+- 삭제/만료/중복된 패스: 원래 카드 표시.
+- 트윅 비활성화 또는 제거 후 원래 동작 복원.
+
+이 버전은 비공개 PassKitUI API를 이용하는 초기 베타입니다. iOS 17.0의 실제 호출 경로 또는 Aemulo 호환성이 다르면 우선 표시가 되지 않을 수 있습니다. 빌드 성공은 기기 동작 검증을 의미하지 않습니다.
+
+## 참고
+
+- [iOS 17 Runtime Headers — PKPassGroupsViewController](https://github.com/MTACS/iOS-17-Runtime-Headers/blob/main/PrivateFrameworks/PassKitUI.framework/PKPassGroupsViewController.h)
+- [RootHide developer guide](https://github.com/roothide/Developer)

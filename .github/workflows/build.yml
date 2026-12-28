@@ -1,0 +1,32 @@
+name: Build RootHide beta
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: brew install ldid xz
+      - name: Install RootHide Theos
+        run: |
+          git clone --recursive https://github.com/roothide/theos.git "$HOME/theos"
+          git clone --depth 1 https://github.com/theos/sdks.git "$RUNNER_TEMP/theos-sdks"
+          mkdir -p "$HOME/theos/sdks"
+          cp -R "$RUNNER_TEMP/theos-sdks/"*.sdk "$HOME/theos/sdks/"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+      - name: Validate plists
+        run: |
+          find . -name '*.plist' -not -path './.git/*' -print0 | xargs -0 -n1 plutil -lint
+      - name: Build
+        run: make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=roothide
+      - name: Upload experimental deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: WalletCardPriority-roothide-beta
+          path: packages/*.deb
+          if-no-files-found: error

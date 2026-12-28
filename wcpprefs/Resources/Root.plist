@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>title</key><string>WalletCardPriority</string>
+<key>items</key><array>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>우선 표시</string><key>footerText</key><string>일반 패스만 지원합니다. 일치하는 패스가 없거나 여러 개이면 원래 Wallet로 돌아갑니다.</string></dict>
+<dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>사용</string><key>key</key><string>Enabled</string><key>default</key><false/><key>defaults</key><string>com.ysoojin.walletcardpriority</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>패스 이름</string><key>key</key><string>PassName</string><key>default</key><string></string><key>defaults</key><string>com.ysoojin.walletcardpriority</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string><key>placeholder</key><string>지갑의 패스 이름</string></dict>
+<dict><key>cell</key><string>PSEditTextCell</string><key>label</key><string>조직명 (선택)</string><key>key</key><string>Organization</string><key>default</key><string></string><key>defaults</key><string>com.ysoojin.walletcardpriority</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>실험용 0.1.0 베타</string><key>footerText</key><string>문제가 발생하면 사용을 끄거나 Sileo에서 제거하세요. Apple Pay 기본 결제 카드는 변경하지 않습니다.</string></dict>
+</array></dict></plist>
