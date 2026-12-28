@@ -97,85 +97,150 @@ static void WCPNotice(UIViewController *vc, NSString *title, NSString *message) 
     [vc presentViewController:alert animated:YES completion:nil];
 }
 
-// Wallet app only: a long press on the currently opened ordinary pass.
-// No payment pass, lock-screen, reader, authentication or NFC hooks are added here.
-@interface WCPWalletSelector : NSObject <UIGestureRecognizerDelegate>
-@property(nonatomic, weak) PKPassGroupsViewController *controller;
-- (void)handleLongPress:(UILongPressGestureRecognizer *)gesture;
+// Wallet app only: an explicit button, independent of card gesture recognizers.
+// Read only passes already exposed to the Wallet app through its own pass library.
+@interface NSObject (WCPPassLibraryUI)
++ (id)sharedInstance;
+- (NSArray *)passes;
 @end
-@implementation WCPWalletSelector
-- (PKPass *)openedPassAtView:(UIView *)touched {
-    PKPassGroupsViewController *vc = self.controller;
-    if (!vc.view.window || vc.presentedViewController ||
-        ![vc respondsToSelector:@selector(presentingPass)] || ![vc presentingPass] ||
-        ![vc respondsToSelector:@selector(groupStackView)]) return nil;
-    PKPassGroupStackView *stack = [vc groupStackView];
-    if (![stack respondsToSelector:@selector(modalGroupFrontmostPass)] ||
-        ![stack respondsToSelector:@selector(isPresentingPassViewFront)] ||
-        ![stack isPresentingPassViewFront]) return nil;
-    PKPass *displayed = [stack modalGroupFrontmostPass];
-    if (!WCPEligible(displayed)) return nil;
-    Class passViewClass = NSClassFromString(@"PKPassView");
-    for (UIView *view = touched; view && view != vc.view; view = view.superview) {
-        if (passViewClass && [view isKindOfClass:passViewClass] &&
-            [view respondsToSelector:@selector(pass)]) {
-            PKPass *pressed = [(PKPassView *)view pass];
-            if (WCPEligible(pressed) && [displayed.uniqueID isEqualToString:pressed.uniqueID])
-                return displayed;
-            return nil;
+
+static NSArray<PKPass *> *WCPWalletPasses(void) {
+    @try {
+        Class libraryClass = NSClassFromString(@"PKPassLibrary");
+        if (![libraryClass respondsToSelector:@selector(sharedInstance)]) return @[];
+        id library = [libraryClass sharedInstance];
+        if (![library respondsToSelector:@selector(passes)]) return @[];
+        NSArray *passes = [library passes];
+        if (![passes isKindOfClass:NSArray.class]) return @[];
+        NSMutableArray *results = [NSMutableArray array];
+        NSMutableSet *identifiers = [NSMutableSet set];
+        for (PKPass *pass in passes) {
+            if (WCPEligible(pass) && ![identifiers containsObject:pass.uniqueID]) {
+                [results addObject:pass];
+                [identifiers addObject:pass.uniqueID];
+            }
         }
+        return results;
+    } @catch (__unused NSException *exception) {
+        return @[];
+    }
+}
+
+static UIViewController *WCPTopController(UIViewController *vc) {
+    while (vc) {
+        UIViewController *next = vc.presentedViewController;
+        if (!next && [vc isKindOfClass:UINavigationController.class]) next = [(UINavigationController *)vc visibleViewController];
+        if (!next && [vc isKindOfClass:UITabBarController.class]) next = [(UITabBarController *)vc selectedViewController];
+        if (!next || next == vc) return vc;
+        vc = next;
     }
     return nil;
 }
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
-    return [self openedPassAtView:touch.view] != nil;
-}
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
-    return YES;
-}
-- (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan) return;
-    PKPassGroupsViewController *vc = self.controller;
-    CGPoint point = [gesture locationInView:vc.view];
-    PKPass *pass = [self openedPassAtView:[vc.view hitTest:point withEvent:nil]];
-    if (!pass) return;
-    NSString *identifier = [pass.uniqueID copy];
+
+static NSString *WCPPassName(PKPass *pass) {
     NSString *name = [pass respondsToSelector:@selector(localizedName)] ? WCPString(pass.localizedName) : @"";
     if (!name.length && [pass respondsToSelector:@selector(localizedDescription)]) name = WCPString(pass.localizedDescription);
-    if (!name.length) name = @"선택한 패스";
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"우선 패스로 지정" message:name preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"지정" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        NSDictionary *record = @{@"identifier": identifier, @"name": name};
-        CFStringRef domain = (__bridge CFStringRef)WCPDomain;
-        CFPreferencesSetAppValue(CFSTR("SelectedPass"), (__bridge CFPropertyListRef)record, domain);
-        BOOL saved = CFPreferencesAppSynchronize(domain);
-        id check = WCPRead(@"SelectedPass");
-        BOOL verified = saved && [check isKindOfClass:NSDictionary.class] && [record isEqualToDictionary:check];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            WCPNotice(vc,
-                      verified ? @"지정 완료" : @"저장 실패",
-                      verified ? @"설정 → WalletCardPriority에서 사용을 켜면 적용됩니다." : @"패스를 저장하지 못했습니다. RootHide에서 지갑 트윅 설정을 확인해 주세요.");
-        });
-    }]];
-    [vc presentViewController:alert animated:YES completion:nil];
+    return name.length ? name : @"이름 없는 패스";
+}
+
+static void WCPSavePass(UIViewController *vc, NSString *identifier, NSString *name) {
+    NSDictionary *record = @{@"identifier": identifier, @"name": name};
+    CFStringRef domain = (__bridge CFStringRef)WCPDomain;
+    CFPreferencesSetAppValue(CFSTR("SelectedPass"), (__bridge CFPropertyListRef)record, domain);
+    BOOL saved = CFPreferencesAppSynchronize(domain);
+    id check = WCPRead(@"SelectedPass");
+    BOOL verified = saved && [check isKindOfClass:NSDictionary.class] && [record isEqualToDictionary:check];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        WCPNotice(vc, verified ? @"지정 완료" : @"저장 실패",
+            verified ? @"설정 → WalletCardPriority에서 사용을 켜세요." : @"패스 저장에 실패했습니다. 설정 접근이나 트윅 주입 상태를 확인해 주세요.");
+    });
+}
+
+@interface WCPWalletSelector : NSObject
+@property(nonatomic, weak) UIViewController *root;
+@property(nonatomic, weak) UIButton *button;
+- (void)choosePass:(UIButton *)sender;
+@end
+@implementation WCPWalletSelector
+- (void)choosePass:(UIButton *)sender {
+    UIViewController *vc = WCPTopController(self.root);
+    if (!vc.view.window || [vc isKindOfClass:UIAlertController.class]) return;
+    NSArray<PKPass *> *passes = WCPWalletPasses();
+    if (!passes.count) {
+        WCPNotice(vc, @"일반 패스 없음", @"지갑에서 선택 가능한 일반 패스를 찾지 못했습니다. 패스가 등록되어 있는지 확인해 주세요.");
+        return;
+    }
+    UIAlertController *picker = [UIAlertController alertControllerWithTitle:@"우선 패스 선택"
+        message:@"이미 지갑에 등록된 패스 중 하나를 선택하세요." preferredStyle:UIAlertControllerStyleActionSheet];
+    NSUInteger index = 0;
+    for (PKPass *pass in passes) {
+        NSString *identifier = [pass.uniqueID copy];
+        NSString *name = WCPPassName(pass);
+        NSString *org = [pass respondsToSelector:@selector(organizationName)] ? WCPString(pass.organizationName) : @"";
+        NSString *title = org.length && ![name isEqualToString:org] ? [NSString stringWithFormat:@"%@ · %@", name, org] : name;
+        index++;
+        NSString *label = [NSString stringWithFormat:@"%lu. %@", (unsigned long)index, title];
+        [picker addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            WCPSavePass(vc, identifier, name);
+        }]];
+    }
+    [picker addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
+    if (picker.popoverPresentationController) {
+        picker.popoverPresentationController.sourceView = sender;
+        picker.popoverPresentationController.sourceRect = sender.bounds;
+    }
+    [vc presentViewController:picker animated:YES completion:nil];
 }
 @end
 
 static char WCPSelectorKey;
+static void WCPInstallWalletButton(void) {
+    if (!NSThread.isMainThread) return;
+    if (![[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.apple.Passbook"]) return;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] ||
+            scene.activationState == UISceneActivationStateBackground ||
+            scene.activationState == UISceneActivationStateUnattached) continue;
+        for (UIWindow *window in [(UIWindowScene *)scene windows]) {
+            if (!window.isKeyWindow || window.hidden || window.windowLevel != UIWindowLevelNormal) continue;
+            UIViewController *root = window.rootViewController;
+            if (!root.isViewLoaded || root.view.window != window) continue;
+            WCPWalletSelector *selector = objc_getAssociatedObject(root, &WCPSelectorKey);
+            if (selector.button.superview == root.view) {
+                [root.view bringSubviewToFront:selector.button];
+                continue;
+            }
+            if (!selector) selector = [WCPWalletSelector new];
+            selector.root = root;
+            UIButtonConfiguration *config = [UIButtonConfiguration filledButtonConfiguration];
+            config.title = @"우선 패스 선택";
+            config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+            config.baseBackgroundColor = UIColor.systemBlueColor;
+            config.contentInsets = NSDirectionalEdgeInsetsMake(10, 16, 10, 16);
+            UIButton *button = [UIButton buttonWithConfiguration:config primaryAction:nil];
+            button.accessibilityLabel = @"WalletCardPriority 우선 패스 선택";
+            button.translatesAutoresizingMaskIntoConstraints = NO;
+            [button addTarget:selector action:@selector(choosePass:) forControlEvents:UIControlEventTouchUpInside];
+            selector.button = button;
+            objc_setAssociatedObject(root, &WCPSelectorKey, selector, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [root.view addSubview:button];
+            [NSLayoutConstraint activateConstraints:@[
+                [button.trailingAnchor constraintEqualToAnchor:root.view.safeAreaLayoutGuide.trailingAnchor constant:-16],
+                [button.bottomAnchor constraintEqualToAnchor:root.view.safeAreaLayoutGuide.bottomAnchor constant:-12],
+                [button.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+            ]];
+        }
+    }
+}
+static void WCPScheduleWalletButton(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ WCPInstallWalletButton(); });
+}
+
 %group WalletSelection
-%hook PKPassGroupsViewController
+%hook UIViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    if (objc_getAssociatedObject(self, &WCPSelectorKey)) return;
-    WCPWalletSelector *selector = [WCPWalletSelector new];
-    selector.controller = self;
-    UILongPressGestureRecognizer *gesture = [[UILongPressGestureRecognizer alloc] initWithTarget:selector action:@selector(handleLongPress:)];
-    gesture.minimumPressDuration = 0.8;
-    gesture.cancelsTouchesInView = NO;
-    gesture.delegate = selector;
-    objc_setAssociatedObject(self, &WCPSelectorKey, selector, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [self.view addGestureRecognizer:gesture];
+    WCPScheduleWalletButton();
 }
 %end
 %end
@@ -216,14 +281,18 @@ static char WCPSelectorKey;
         if (![[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){17,0,0}] ||
              [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){18,0,0}]) return;
         NSString *bundle = [NSBundle mainBundle].bundleIdentifier;
-        Class cls = NSClassFromString(@"PKPassGroupsViewController");
-        if (!cls) return;
         if ([bundle isEqualToString:@"com.apple.Passbook"]) {
-            if (class_getInstanceMethod(cls, @selector(viewDidAppear:))) { %init(WalletSelection); }
+            %init(WalletSelection);
+            NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+            [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) { WCPScheduleWalletButton(); }];
+            [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) { WCPScheduleWalletButton(); }];
+            WCPScheduleWalletButton();
+            NSLog(@"[WalletCardPriority] Wallet selection interface loaded.");
         } else if ([bundle isEqualToString:@"com.apple.PassbookUIService"]) {
+            Class cls = NSClassFromString(@"PKPassGroupsViewController");
             SEL original = @selector(presentDefaultPaymentPassInPaymentPresentationFromButton:withAnimated:completionHandler:);
             SEL alternate = @selector(presentPassWithUniqueID:animated:completionHandler:);
-            if (class_getInstanceMethod(cls, original) && class_getInstanceMethod(cls, alternate)) { %init(PopupPriority); }
+            if (cls && class_getInstanceMethod(cls, original) && class_getInstanceMethod(cls, alternate)) { %init(PopupPriority); }
         }
     }
 }
