@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
+#import "WCPSharedStore.h"
 
 // Only UI presentation selectors found in the iOS 17 runtime headers.
 @interface PKPass : NSObject
@@ -40,18 +42,10 @@
               completionHandler:(id)completion;
 @end
 
-static NSString *const WCPDomain = @"com.ysoojin.walletcardpriority";
 static BOOL WCPRedirecting = NO;
 
 static NSString *WCPString(id value) {
     return [value isKindOfClass:NSString.class] ? value : @"";
-}
-static id WCPRead(NSString *key) {
-    CFStringRef domain = (__bridge CFStringRef)WCPDomain;
-    return CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, domain));
-}
-static void WCPSync(void) {
-    CFPreferencesAppSynchronize((__bridge CFStringRef)WCPDomain);
 }
 static BOOL WCPEligible(PKPass *pass) {
     if (![pass isKindOfClass:NSClassFromString(@"PKPass")] ||
@@ -67,18 +61,19 @@ static BOOL WCPEligible(PKPass *pass) {
 
 // Match by the exact identifier selected on-device, never by card artwork or name.
 static NSString *WCPFindPass(PKPassGroupsViewController *controller) {
-    WCPSync();
-    id enabled = WCPRead(@"Enabled");
-    id selected = WCPRead(@"SelectedPass");
-    if (![enabled respondsToSelector:@selector(boolValue)] || ![enabled boolValue] ||
-        ![selected isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *selected = WCPStoreSelection();
+    if (!WCPStoreEnabled()) { WCPStoreStatus(@"사용 꺼짐"); return nil; }
+    if (![selected isKindOfClass:NSDictionary.class]) { WCPStoreStatus(@"저장된 패스 없음"); return nil; }
     NSString *identifier = WCPString(selected[@"identifier"]);
-    if (!identifier.length || ![controller respondsToSelector:@selector(groupsController)] ||
-        ![controller respondsToSelector:@selector(isInField)] || [controller isInField]) return nil;
+    if (!identifier.length) { WCPStoreStatus(@"저장된 패스 없음"); return nil; }
+    if (![controller respondsToSelector:@selector(groupsController)] ||
+        ![controller respondsToSelector:@selector(isInField)] || [controller isInField]) {
+        WCPStoreStatus(@"패스 목록 조회 불가 또는 리더기 감지 중"); return nil;
+    }
     PKGroupsController *groups = [controller groupsController];
-    if (![groups respondsToSelector:@selector(groups)]) return nil;
+    if (![groups respondsToSelector:@selector(groups)]) { WCPStoreStatus(@"패스 그룹 조회 불가"); return nil; }
     NSArray *items = [groups groups];
-    if (![items isKindOfClass:NSArray.class]) return nil;
+    if (![items isKindOfClass:NSArray.class]) { WCPStoreStatus(@"패스 그룹 데이터 없음"); return nil; }
     for (PKGroup *group in items) {
         if (![group respondsToSelector:@selector(passes)]) continue;
         NSArray *passes = [group passes];
@@ -87,6 +82,7 @@ static NSString *WCPFindPass(PKPassGroupsViewController *controller) {
             if (WCPEligible(pass) && [identifier isEqualToString:pass.uniqueID]) return identifier;
         }
     }
+    WCPStoreStatus(@"선택 패스가 팝업 목록에 없음");
     return nil;
 }
 
@@ -145,14 +141,10 @@ static NSString *WCPPassName(PKPass *pass) {
 
 static void WCPSavePass(UIViewController *vc, NSString *identifier, NSString *name) {
     NSDictionary *record = @{@"identifier": identifier, @"name": name};
-    CFStringRef domain = (__bridge CFStringRef)WCPDomain;
-    CFPreferencesSetAppValue(CFSTR("SelectedPass"), (__bridge CFPropertyListRef)record, domain);
-    BOOL saved = CFPreferencesAppSynchronize(domain);
-    id check = WCPRead(@"SelectedPass");
-    BOOL verified = saved && [check isKindOfClass:NSDictionary.class] && [record isEqualToDictionary:check];
+    BOOL verified = WCPStoreSetSelection(record);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         WCPNotice(vc, verified ? @"지정 완료" : @"저장 실패",
-            verified ? @"설정 → WalletCardPriority에서 사용을 켜세요." : @"패스 저장에 실패했습니다. 설정 접근이나 트윅 주입 상태를 확인해 주세요.");
+            verified ? @"설정 → WalletCardPriority에서 사용을 켜세요." : @"공유 저장소에 기록하지 못했습니다. 설정에서 저장 상태를 확인해 주세요.");
     });
 }
 
@@ -260,12 +252,14 @@ static void WCPScheduleWalletButton(void) {
         identifier = WCPFindPass(self);
     } @catch (__unused NSException *exception) {
         NSLog(@"[WalletCardPriority] Pass lookup unavailable; using stock Wallet.");
+        WCPStoreStatus(@"패스 조회 예외");
     }
     if (!identifier.length) {
         %orig;
         return;
     }
     NSLog(@"[WalletCardPriority] Requesting preferred non-payment pass.");
+    WCPStoreStatus(@"우선 패스 표시 요청");
     WCPRedirecting = YES;
     @try {
         [self presentPassWithUniqueID:identifier animated:animated completionHandler:completion];
@@ -290,9 +284,18 @@ static void WCPScheduleWalletButton(void) {
             NSLog(@"[WalletCardPriority] Wallet selection interface loaded.");
         } else if ([bundle isEqualToString:@"com.apple.PassbookUIService"]) {
             Class cls = NSClassFromString(@"PKPassGroupsViewController");
+            if (!cls) {
+                dlopen("/System/Library/PrivateFrameworks/PassKitUI.framework/PassKitUI", RTLD_LAZY);
+                cls = NSClassFromString(@"PKPassGroupsViewController");
+            }
             SEL original = @selector(presentDefaultPaymentPassInPaymentPresentationFromButton:withAnimated:completionHandler:);
             SEL alternate = @selector(presentPassWithUniqueID:animated:completionHandler:);
-            if (cls && class_getInstanceMethod(cls, original) && class_getInstanceMethod(cls, alternate)) { %init(PopupPriority); }
+            if (cls && class_getInstanceMethod(cls, original) && class_getInstanceMethod(cls, alternate)) {
+                %init(PopupPriority);
+                WCPStoreStatus(@"팝업 트윅 로드됨");
+            } else {
+                WCPStoreStatus(@"팝업 메서드 미확인");
+            }
         }
     }
 }

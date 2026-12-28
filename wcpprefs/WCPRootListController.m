@@ -3,8 +3,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import "../WCPSharedStore.h"
 
-static NSString *const WCPDomain = @"com.ysoojin.walletcardpriority";
 @interface NSObject (WCPRespringPrivate)
 + (id)actionWithReason:(NSString *)reason options:(NSUInteger)options targetURL:(NSURL *)url;
 + (id)sharedService;
@@ -24,30 +24,44 @@ static NSString *const WCPDomain = @"com.ysoojin.walletcardpriority";
 }
 - (id)readPreferenceValue:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
-    CFPreferencesAppSynchronize((__bridge CFStringRef)WCPDomain);
-    id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)WCPDomain));
+    if ([key isEqualToString:@"Enabled"]) return @(WCPStoreEnabled());
     if ([key isEqualToString:@"SelectedPass"]) {
-        id name = [value isKindOfClass:NSDictionary.class] ? value[@"name"] : nil;
+        id name = WCPStoreSelection()[@"name"];
         return [name isKindOfClass:NSString.class] && [name length] ? name : @"미선택";
     }
-    return value ?: [specifier propertyForKey:@"default"];
+    if ([key isEqualToString:@"StoreStatus"]) {
+        return WCPStorePath(@"selection").length && [NSFileManager.defaultManager isWritableFileAtPath:WCPStoreDirectory()] ? @"공유 경로 확인됨" : @"경로 접근 확인 필요";
+    }
+    if ([key isEqualToString:@"PopupStatus"]) {
+        id status = WCPStoreRead(@"popup-status")[@"status"];
+        return [status isKindOfClass:NSString.class] ? status : @"기록 없음";
+    }
+    return [specifier propertyForKey:@"default"];
+}
+- (void)showStoreError {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"설정 저장 실패" message:@"RootHide 공유 저장소에 접근하지 못했습니다." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"확인" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
     NSString *key = [specifier propertyForKey:@"key"];
     if (![key isEqualToString:@"Enabled"]) return;
-    CFPreferencesSetAppValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)value, (__bridge CFStringRef)WCPDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)WCPDomain);
+    if (!WCPStoreSetEnabled([value boolValue])) {
+        [self reloadSpecifiers];
+        [self showStoreError];
+    }
 }
 - (void)clearSelectedPass {
-    CFPreferencesSetAppValue(CFSTR("SelectedPass"), NULL, (__bridge CFStringRef)WCPDomain);
-    CFPreferencesAppSynchronize((__bridge CFStringRef)WCPDomain);
+    if (!WCPStoreSetSelection(nil)) [self showStoreError];
+    [self reloadSpecifiers];
+}
+- (void)refreshStatus {
     [self reloadSpecifiers];
 }
 - (void)respring {
     UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"리스프링" message:@"SpringBoard를 다시 시작하시겠습니까?" preferredStyle:UIAlertControllerStyleAlert];
     [confirm addAction:[UIAlertAction actionWithTitle:@"취소" style:UIAlertActionStyleCancel handler:nil]];
     [confirm addAction:[UIAlertAction actionWithTitle:@"리스프링" style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
-        CFPreferencesAppSynchronize((__bridge CFStringRef)WCPDomain);
         dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_LAZY);
         Class actionClass = NSClassFromString(@"SBSRelaunchAction");

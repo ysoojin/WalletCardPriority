@@ -7,6 +7,10 @@
 <dict><key>cell</key><string>PSSwitchCell</string><key>label</key><string>사용</string><key>key</key><string>Enabled</string><key>default</key><false/><key>defaults</key><string>com.ysoojin.walletcardpriority</string><key>get</key><string>readPreferenceValue:</string><key>set</key><string>setPreferenceValue:specifier:</string></dict>
 <dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>선택된 패스</string><key>key</key><string>SelectedPass</string><key>default</key><string>미선택</string><key>defaults</key><string>com.ysoojin.walletcardpriority</string><key>get</key><string>readPreferenceValue:</string></dict>
 <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>선택 해제</string><key>action</key><string>clearSelectedPass</string></dict>
-<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>0.1.2 베타</string><key>footerText</key><string>문제가 발생하면 사용을 끄거나 Sileo에서 제거하세요. Apple Pay 기본 결제 카드는 변경하지 않습니다.</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>진단</string></dict>
+<dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>저장 상태</string><key>key</key><string>StoreStatus</string><key>get</key><string>readPreferenceValue:</string></dict>
+<dict><key>cell</key><string>PSTitleValueCell</string><key>label</key><string>팝업 동작</string><key>key</key><string>PopupStatus</string><key>get</key><string>readPreferenceValue:</string></dict>
+<dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>상태 새로고침</string><key>action</key><string>refreshStatus</string></dict>
+<dict><key>cell</key><string>PSGroupCell</string><key>label</key><string>0.1.3 베타</string><key>footerText</key><string>문제가 발생하면 사용을 끄거나 Sileo에서 제거하세요. Apple Pay 기본 결제 카드는 변경하지 않습니다.</string></dict>
 <dict><key>cell</key><string>PSButtonCell</string><key>label</key><string>리스프링</string><key>action</key><string>respring</string></dict>
 </array></dict></plist>
