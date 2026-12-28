@@ -21,8 +21,15 @@
 @end
 @interface PKGroupsController : NSObject
 - (NSArray<PKGroup *> *)groups;
+- (PKPass *)passWithUniqueID:(NSString *)identifier;
+@end
+@interface PKPassPresentationContext : NSObject
+- (BOOL)wasForcedFromButton;
+- (BOOL)isFieldDetect;
+- (BOOL)isPostPayment;
 @end
 @interface PKPassGroupStackView : UIView
+- (PKGroupsController *)groupsController;
 - (PKPass *)modalGroupFrontmostPass;
 - (BOOL)isPresentingPassViewFront;
 @end
@@ -43,6 +50,7 @@
 @end
 
 static BOOL WCPRedirecting = NO;
+static BOOL WCPDidRedirect = NO;
 
 static NSString *WCPString(id value) {
     return [value isKindOfClass:NSString.class] ? value : @"";
@@ -59,33 +67,76 @@ static BOOL WCPEligible(PKPass *pass) {
         ![pass isExpired] && ![pass isVoided] && WCPString(pass.uniqueID).length > 0;
 }
 
-// Match by the exact identifier selected on-device, never by card artwork or name.
-static NSString *WCPFindPass(PKPassGroupsViewController *controller) {
-    NSDictionary *selected = WCPStoreSelection();
-    if (!WCPStoreEnabled()) { WCPStoreStatus(@"사용 꺼짐"); return nil; }
-    if (![selected isKindOfClass:NSDictionary.class]) { WCPStoreStatus(@"저장된 패스 없음"); return nil; }
-    NSString *identifier = WCPString(selected[@"identifier"]);
-    if (!identifier.length) { WCPStoreStatus(@"저장된 패스 없음"); return nil; }
-    if (![controller respondsToSelector:@selector(groupsController)] ||
-        ![controller respondsToSelector:@selector(isInField)] || [controller isInField]) {
-        WCPStoreStatus(@"패스 목록 조회 불가 또는 리더기 감지 중"); return nil;
-    }
-    PKGroupsController *groups = [controller groupsController];
-    if (![groups respondsToSelector:@selector(groups)]) { WCPStoreStatus(@"패스 그룹 조회 불가"); return nil; }
+// Match the exact identifier selected on-device, only among existing non-payment passes.
+static PKPass *WCPPassInGroups(PKGroupsController *groups, NSString *identifier) {
+    if (!identifier.length || ![groups respondsToSelector:@selector(groups)]) return nil;
     NSArray *items = [groups groups];
-    if (![items isKindOfClass:NSArray.class]) { WCPStoreStatus(@"패스 그룹 데이터 없음"); return nil; }
+    if (![items isKindOfClass:NSArray.class]) return nil;
     for (PKGroup *group in items) {
         if (![group respondsToSelector:@selector(passes)]) continue;
         NSArray *passes = [group passes];
         if (![passes isKindOfClass:NSArray.class]) continue;
         for (PKPass *pass in passes) {
-            if (WCPEligible(pass) && [identifier isEqualToString:pass.uniqueID]) return identifier;
+            if ([pass respondsToSelector:@selector(uniqueID)] &&
+                [identifier isEqualToString:pass.uniqueID]) return pass;
         }
     }
-    WCPStoreStatus(@"선택 패스가 팝업 목록에 없음");
     return nil;
 }
+static NSString *WCPFindInGroups(PKGroupsController *groups) {
+    if (!WCPStoreEnabled()) { WCPStoreStatus(@"사용 꺼짐"); return nil; }
+    NSString *identifier = WCPString(WCPStoreSelection()[@"identifier"]);
+    if (!identifier.length) { WCPStoreStatus(@"저장된 패스 없음"); return nil; }
+    if (!WCPEligible(WCPPassInGroups(groups, identifier))) {
+        WCPStoreStatus(@"선택 패스가 팝업 목록에 없음");
+        return nil;
+    }
+    return identifier;
+}
+static NSString *WCPFindPass(PKPassGroupsViewController *controller) {
+    if (![controller respondsToSelector:@selector(groupsController)] ||
+        ![controller respondsToSelector:@selector(isInField)] || [controller isInField]) {
+        WCPStoreStatus(@"패스 목록 조회 불가 또는 리더기 감지 중");
+        return nil;
+    }
+    return WCPFindInGroups([controller groupsController]);
+}
 
+// Respect native presentation contexts and never modify authentication, field
+// detection, payment state, default payment settings or NFC behavior.
+static BOOL WCPButtonContext(PKPassPresentationContext *context) {
+    return [context respondsToSelector:@selector(wasForcedFromButton)] &&
+        [context respondsToSelector:@selector(isFieldDetect)] &&
+        [context respondsToSelector:@selector(isPostPayment)] &&
+        [context wasForcedFromButton] && ![context isFieldDetect] && ![context isPostPayment];
+}
+static NSString *WCPAlternateForContext(PKGroupsController *groups, NSString *incoming,
+                                         PKPassPresentationContext *context, NSString *route) {
+    if (WCPRedirecting || WCPDidRedirect || !NSThread.isMainThread) return nil;
+    if (!WCPButtonContext(context)) {
+        WCPStoreStatus([route stringByAppendingString:@": 버튼 컨텍스트 아님"]);
+        return nil;
+    }
+    @try {
+        // If an explicit non-payment pass was requested, respect it.
+        if (WCPString(incoming).length) {
+            PKPass *current = WCPPassInGroups(groups, incoming);
+            if (!current || ![current respondsToSelector:@selector(paymentPass)] || !current.paymentPass) {
+                WCPStoreStatus([route stringByAppendingString:@": 결제 패스 기본 표시 아님"]);
+                return nil;
+            }
+        }
+        NSString *preferred = WCPFindInGroups(groups);
+        if (preferred.length) {
+            WCPDidRedirect = YES;
+            WCPStoreStatus([route stringByAppendingString:@": 우선 표시 요청"]);
+        }
+        return preferred;
+    } @catch (__unused NSException *exception) {
+        WCPStoreStatus([route stringByAppendingString:@": 패스 조회 예외"]);
+        return nil;
+    }
+}
 static void WCPNotice(UIViewController *vc, NSString *title, NSString *message) {
     if (!vc.view.window || vc.presentedViewController) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -242,30 +293,65 @@ static void WCPScheduleWalletButton(void) {
 - (void)presentDefaultPaymentPassInPaymentPresentationFromButton:(BOOL)fromButton
                                                 withAnimated:(BOOL)animated
                                            completionHandler:(id)completion {
-    if (!fromButton || !NSThread.isMainThread || WCPRedirecting ||
-        ![self respondsToSelector:@selector(presentPassWithUniqueID:animated:completionHandler:)]) {
-        %orig;
-        return;
-    }
+    if (WCPDidRedirect || WCPRedirecting || !NSThread.isMainThread) { %orig; return; }
+    if (!fromButton) { WCPStoreStatus(@"기본 표시: 버튼 아님"); %orig; return; }
+    if (![self respondsToSelector:@selector(presentPassWithUniqueID:animated:completionHandler:)]) { %orig; return; }
     NSString *identifier = nil;
-    @try {
-        identifier = WCPFindPass(self);
-    } @catch (__unused NSException *exception) {
-        NSLog(@"[WalletCardPriority] Pass lookup unavailable; using stock Wallet.");
-        WCPStoreStatus(@"패스 조회 예외");
-    }
-    if (!identifier.length) {
-        %orig;
-        return;
-    }
-    NSLog(@"[WalletCardPriority] Requesting preferred non-payment pass.");
-    WCPStoreStatus(@"우선 패스 표시 요청");
+    @try { identifier = WCPFindPass(self); }
+    @catch (__unused NSException *exception) { WCPStoreStatus(@"기본 표시: 패스 조회 예외"); }
+    if (!identifier.length) { %orig; return; }
+    WCPStoreStatus(@"기본 표시: 우선 표시 요청");
+    WCPDidRedirect = YES;
     WCPRedirecting = YES;
     @try {
         [self presentPassWithUniqueID:identifier animated:animated completionHandler:completion];
     } @finally {
         WCPRedirecting = NO;
     }
+}
+%end
+%end
+
+%group ControllerContext
+%hook PKPassGroupsViewController
+- (void)presentPassWithUniqueID:(NSString *)identifier context:(PKPassPresentationContext *)context
+                       animated:(BOOL)animated completionHandler:(id)completion {
+    NSString *preferred = nil;
+    if ([self respondsToSelector:@selector(groupsController)] &&
+        [self respondsToSelector:@selector(isInField)] && ![self isInField]) {
+        preferred = WCPAlternateForContext([self groupsController], identifier, context, @"컨트롤러");
+    }
+    %orig(preferred ?: identifier, context, animated, completion);
+}
+%end
+%end
+
+%group StackContext
+%hook PKPassGroupStackView
+- (void)presentPassWithUniqueID:(NSString *)identifier withContext:(PKPassPresentationContext *)context animated:(BOOL)animated {
+    NSString *preferred = nil;
+    if ([self respondsToSelector:@selector(groupsController)]) {
+        preferred = WCPAlternateForContext([self groupsController], identifier, context, @"카드 스택");
+    }
+    %orig(preferred ?: identifier, context, animated);
+}
+%end
+%end
+
+%group RemoteDiagnostics
+%hook PKPaymentRemoteAlertViewController
+- (void)configureWithContext:(id)context completion:(id)completion {
+    WCPDidRedirect = NO;
+    WCPStoreStatus(@"팝업 활성화");
+    %orig;
+}
+- (void)_presentPassAnimated:(BOOL)animated externalizedContext:(id)context completion:(id)completion {
+    if (!WCPDidRedirect) WCPStoreStatus(@"팝업 표시 진입");
+    %orig;
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    WCPDidRedirect = NO;
 }
 %end
 %end
@@ -290,12 +376,28 @@ static void WCPScheduleWalletButton(void) {
             }
             SEL original = @selector(presentDefaultPaymentPassInPaymentPresentationFromButton:withAnimated:completionHandler:);
             SEL alternate = @selector(presentPassWithUniqueID:animated:completionHandler:);
+            BOOL hooked = NO;
             if (cls && class_getInstanceMethod(cls, original) && class_getInstanceMethod(cls, alternate)) {
                 %init(PopupPriority);
-                WCPStoreStatus(@"팝업 트윅 로드됨");
-            } else {
-                WCPStoreStatus(@"팝업 메서드 미확인");
+                hooked = YES;
             }
+            if (cls && class_getInstanceMethod(cls, @selector(presentPassWithUniqueID:context:animated:completionHandler:))) {
+                %init(ControllerContext);
+                hooked = YES;
+            }
+            Class stack = NSClassFromString(@"PKPassGroupStackView");
+            if (stack && class_getInstanceMethod(stack, @selector(presentPassWithUniqueID:withContext:animated:))) {
+                %init(StackContext);
+                hooked = YES;
+            }
+            Class remote = NSClassFromString(@"PKPaymentRemoteAlertViewController");
+            if (remote && class_getInstanceMethod(remote, @selector(configureWithContext:completion:)) &&
+                class_getInstanceMethod(remote, @selector(_presentPassAnimated:externalizedContext:completion:)) &&
+                class_getInstanceMethod(remote, @selector(viewDidDisappear:))) {
+                %init(RemoteDiagnostics);
+                hooked = YES;
+            }
+            WCPStoreStatus(hooked ? @"팝업 다중 경로 로드됨" : @"팝업 메서드 미확인");
         }
     }
 }
