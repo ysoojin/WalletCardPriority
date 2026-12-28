@@ -104,17 +104,42 @@ static NSString *WCPFindPass(PKPassGroupsViewController *controller) {
 
 // Respect native presentation contexts and never modify authentication, field
 // detection, payment state, default payment settings or NFC behavior.
-static BOOL WCPButtonContext(PKPassPresentationContext *context) {
+// A genuine Side-button double press can launch Wallet without setting
+// wasForcedFromButton on the presentation context. Record that physical
+// action in SpringBoard and consume its short-lived marker at most once.
+static NSDictionary *WCPFreshButtonEvent(void) {
+    NSDictionary *event = WCPStoreRead(@"button-event");
+    NSString *nonce = WCPString(event[@"nonce"]);
+    id uptime = event[@"uptime"];
+    if (!nonce.length || ![uptime isKindOfClass:NSNumber.class]) return nil;
+    NSTimeInterval age = NSProcessInfo.processInfo.systemUptime - [uptime doubleValue];
+    if (age < 0 || age > 6.0) return nil;
+    if ([nonce isEqualToString:WCPString(WCPStoreRead(@"button-consumed")[@"nonce"])]) return nil;
+    return event;
+}
+static BOOL WCPConsumeButtonEvent(NSDictionary *event) {
+    NSString *nonce = WCPString(event[@"nonce"]);
+    return nonce.length && WCPStoreWrite(@"button-consumed", @{@"nonce":nonce});
+}
+static BOOL WCPContextIsSafeForManualPresentation(PKPassPresentationContext *context) {
+    // No replacement when the original context is absent, reader-triggered,
+    // post-payment, or otherwise cannot be classified.
     return [context respondsToSelector:@selector(wasForcedFromButton)] &&
         [context respondsToSelector:@selector(isFieldDetect)] &&
         [context respondsToSelector:@selector(isPostPayment)] &&
-        [context wasForcedFromButton] && ![context isFieldDetect] && ![context isPostPayment];
+        ![context isFieldDetect] && ![context isPostPayment];
 }
 static NSString *WCPAlternateForContext(PKGroupsController *groups, NSString *incoming,
                                          PKPassPresentationContext *context, NSString *route) {
     if (WCPRedirecting || WCPDidRedirect || !NSThread.isMainThread) return nil;
-    if (!WCPButtonContext(context)) {
-        WCPStoreStatus([route stringByAppendingString:@": 버튼 컨텍스트 아님"]);
+    if (!WCPContextIsSafeForManualPresentation(context)) {
+        WCPStoreStatus([route stringByAppendingString:@": 컨텍스트 없음 또는 리더기/결제 후"]);
+        return nil;
+    }
+    NSDictionary *event = WCPFreshButtonEvent();
+    BOOL nativeButton = [context wasForcedFromButton];
+    if (!nativeButton && !event) {
+        WCPStoreStatus([route stringByAppendingString:@": 측면 버튼 신호 없음"]);
         return nil;
     }
     @try {
@@ -128,8 +153,12 @@ static NSString *WCPAlternateForContext(PKGroupsController *groups, NSString *in
         }
         NSString *preferred = WCPFindInGroups(groups);
         if (preferred.length) {
+            if (event && !WCPConsumeButtonEvent(event) && !nativeButton) {
+                WCPStoreStatus([route stringByAppendingString:@": 버튼 신호 소비 실패"]);
+                return nil;
+            }
             WCPDidRedirect = YES;
-            WCPStoreStatus([route stringByAppendingString:@": 우선 표시 요청"]);
+            WCPStoreStatus([route stringByAppendingString:nativeButton ? @": 우선 표시 요청" : @": 측면 버튼 우선 표시 요청"]);
         }
         return preferred;
     } @catch (__unused NSException *exception) {
@@ -301,6 +330,8 @@ static void WCPScheduleWalletButton(void) {
     @catch (__unused NSException *exception) { WCPStoreStatus(@"기본 표시: 패스 조회 예외"); }
     if (!identifier.length) { %orig; return; }
     WCPStoreStatus(@"기본 표시: 우선 표시 요청");
+    NSDictionary *event = WCPFreshButtonEvent();
+    if (event) WCPConsumeButtonEvent(event);
     WCPDidRedirect = YES;
     WCPRedirecting = YES;
     @try {
@@ -356,12 +387,39 @@ static void WCPScheduleWalletButton(void) {
 %end
 %end
 
+// SpringBoard only: observe the existing double-press action, never intercept
+// or modify the hardware event, Wallet authorization, or payment handling.
+%group SideButtonObserver
+%hook SBLockHardwareButtonActions
+- (void)performDoublePressActions {
+    if (WCPStoreEnabled()) {
+        NSDictionary *event = @{@"nonce":NSUUID.UUID.UUIDString,
+            @"uptime":@(NSProcessInfo.processInfo.systemUptime), @"date":[NSDate date]};
+        BOOL saved = WCPStoreWrite(@"button-event", event);
+        WCPStoreWrite(@"button-status", @{@"status":saved ? @"측면 버튼 감지됨" : @"버튼 신호 저장 실패",
+                                        @"date":[NSDate date]});
+    }
+    %orig;
+}
+%end
+%end
+
 %ctor {
     @autoreleasepool {
         if (![[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){17,0,0}] ||
              [[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){18,0,0}]) return;
         NSString *bundle = [NSBundle mainBundle].bundleIdentifier;
-        if ([bundle isEqualToString:@"com.apple.Passbook"]) {
+        if ([bundle isEqualToString:@"com.apple.springboard"]) {
+            Class lockActions = NSClassFromString(@"SBLockHardwareButtonActions");
+            if (lockActions && class_getInstanceMethod(lockActions, @selector(performDoublePressActions))) {
+                %init(SideButtonObserver);
+                WCPStoreWrite(@"button-status", @{@"status":@"측면 버튼 트윅 로드됨", @"date":[NSDate date]});
+                // Invalidate a prior process's marker on respring.
+                WCPStoreWrite(@"button-event", @{});
+            } else {
+                WCPStoreWrite(@"button-status", @{@"status":@"측면 버튼 메서드 미확인", @"date":[NSDate date]});
+            }
+        } else if ([bundle isEqualToString:@"com.apple.Passbook"]) {
             %init(WalletSelection);
             NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
             [center addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) { WCPScheduleWalletButton(); }];

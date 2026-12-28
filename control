@@ -1,6 +1,6 @@
 Package: com.ysoojin.walletcardpriority
 Name: WalletCardPriority
-Version: 0.1.4~beta1
+Version: 0.1.5~beta1
 Architecture: iphoneos-arm64e
 Description: Experimental first-pass selection for Wallet on iOS 17 RootHide.
 Maintainer: ysoojin

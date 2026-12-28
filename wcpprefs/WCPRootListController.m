@@ -32,6 +32,10 @@
     if ([key isEqualToString:@"StoreStatus"]) {
         return WCPStorePath(@"selection").length && [NSFileManager.defaultManager isWritableFileAtPath:WCPStoreDirectory()] ? @"공유 경로 확인됨" : @"경로 접근 확인 필요";
     }
+    if ([key isEqualToString:@"ButtonStatus"]) {
+        id status = WCPStoreRead(@"button-status")[@"status"];
+        return [status isKindOfClass:NSString.class] ? status : @"기록 없음";
+    }
     if ([key isEqualToString:@"PopupStatus"]) {
         id status = WCPStoreRead(@"popup-status")[@"status"];
         return [status isKindOfClass:NSString.class] ? status : @"기록 없음";
